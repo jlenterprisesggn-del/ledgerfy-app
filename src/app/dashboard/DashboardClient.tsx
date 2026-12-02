@@ -123,6 +123,20 @@ export default function DashboardClient({
     notify(`Loaded items from ${inv.invoice_number} for quick repeat billing`);
   }
 
+
+  // Preview Modal
+  const [previewMode, setPreviewMode] = useState<"invoice" | "ewb" | null>(null);
+  const [previewData, setPreviewData] = useState<any>(null);
+
+  // Invoice Studio State
+  const [docType, setDocType] = useState<"Tax Invoice" | "Bill of Supply" | "Delivery Challan" | "Proforma Invoice" | "Credit Note">("Tax Invoice");
+  const [invDate, setInvDate] = useState(new Date().toISOString().slice(0, 10));
+  const [dueDate, setDueDate] = useState(new Date(Date.now() + 15 * 86400000).toISOString().slice(0, 10));
+  const [poNumber, setPoNumber] = useState("");
+  const [roundOffEnabled, setRoundOffEnabled] = useState(true);
+  const [buyerGstin, setBuyerGstin] = useState("");
+  const [buyerName, setBuyerName] = useState("");
+
   // Live Party Outstanding Balance (visible right inside Invoice Studio)
   const selectedBuyerOutstanding = useMemo(() => {
     const key = (buyerGstin || buyerName).trim().toLowerCase();
@@ -139,19 +153,6 @@ export default function DashboardClient({
     });
     return { amount, count };
   }, [buyerGstin, buyerName, invoices]);
-
-  // Preview Modal
-  const [previewMode, setPreviewMode] = useState<"invoice" | "ewb" | null>(null);
-  const [previewData, setPreviewData] = useState<any>(null);
-
-  // Invoice Studio State
-  const [docType, setDocType] = useState<"Tax Invoice" | "Bill of Supply" | "Delivery Challan" | "Proforma Invoice" | "Credit Note">("Tax Invoice");
-  const [invDate, setInvDate] = useState(new Date().toISOString().slice(0, 10));
-  const [dueDate, setDueDate] = useState(new Date(Date.now() + 15 * 86400000).toISOString().slice(0, 10));
-  const [poNumber, setPoNumber] = useState("");
-  const [roundOffEnabled, setRoundOffEnabled] = useState(true);
-  const [buyerGstin, setBuyerGstin] = useState("");
-  const [buyerName, setBuyerName] = useState("");
   const [buyerState, setBuyerState] = useState<string>(org.state_code || "06");
   const [buyerPhone, setBuyerPhone] = useState("");
   const [buyerPin, setBuyerPin] = useState("122001");

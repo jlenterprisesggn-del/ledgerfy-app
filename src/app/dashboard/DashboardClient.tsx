@@ -938,10 +938,8 @@ export default function DashboardClient({
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <h1 className="text-xl font-extrabold text-ink-900">Sales &amp; Invoice Ledger</h1>
                 <button type="button" onClick={() => {
-                  let csv = "Invoice,Date,Buyer,GSTIN,Taxable,CGST,SGST,IGST,Total,Payment,EWB
-";
-                  invoices.forEach((i) => { csv += `"${i.invoice_number}","${i.invoice_date}","${i.buyer_name}","${i.buyer_gstin || ""}",${i.taxable_total},${i.cgst_total},${i.sgst_total},${i.igst_total},${i.grand_total},"${i.payment_status}","${i.ewb_no || ""}"
-`; });
+                  let csv = "Invoice,Date,Buyer,GSTIN,Taxable,CGST,SGST,IGST,Total,Payment,EWB\n";
+                  invoices.forEach((i) => { csv += `"${i.invoice_number}","${i.invoice_date}","${i.buyer_name}","${i.buyer_gstin || ""}",${i.taxable_total},${i.cgst_total},${i.sgst_total},${i.igst_total},${i.grand_total},"${i.payment_status}","${i.ewb_no || ""}"\n`; });
                   downloadFile("Ledgerfy_Invoices.csv", csv, "text/csv");
                 }} className="px-3.5 py-2 rounded-xl border border-ink-200 bg-white text-xs font-bold">Export CSV</button>
               </div>

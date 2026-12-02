@@ -1,0 +1,16 @@
+import { NextResponse } from 'next/server';
+import { createSupabaseAdminClient } from '@/lib/supabase/server';
+
+export async function GET() {
+  try {
+    const admin = createSupabaseAdminClient();
+    const { error } = await admin
+      .from('organizations')
+      .select('id', { count: 'exact', head: true });
+
+    if (error) throw error;
+    return NextResponse.json({ ok: true, service: 'ledgerfy', timestamp: new Date().toISOString() });
+  } catch (err: any) {
+    return NextResponse.json({ ok: false, error: err.message }, { status: 500 });
+  }
+}

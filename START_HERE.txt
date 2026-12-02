@@ -1,0 +1,40 @@
+LEDGERFY.IN — SIMPLE 3-STEP LAUNCH GUIDE
+=======================================
+We have already built your complete website, Login, Onboarding, Database Schema,
+GST Invoice Engine, and E-Way Bill APIs inside this folder.
+
+You only need to do 3 things (takes ~15 minutes total):
+
+STEP 1: CREATE FREE DATABASE (Supabase)
+1. Go to https://supabase.com and sign up.
+2. Click "New Project", name it "ledgerfy", select Region: "South Asia (Mumbai)".
+3. Wait 2 minutes for it to start.
+4. On the left menu, click "SQL Editor" -> "+ New query".
+5. Open the file "supabase/migrations/001_ledgerfy_schema.sql" from this folder,
+   copy everything inside it, paste it into Supabase SQL Editor, and click "RUN".
+6. On the left menu, click "Project Settings" (gear icon) -> "API".
+   Keep these 3 values ready:
+   - Project URL
+   - anon public key
+   - service_role secret key
+
+STEP 2: PUT THIS CODE ONLINE (Vercel)
+1. Go to https://github.com, create a free account, and create a new PRIVATE repository
+   named "ledgerfy-app". Upload all files from this "ledgerfy-starter" folder into it.
+2. Go to https://vercel.com, sign up with GitHub, and click "Add New -> Project".
+3. Select your "ledgerfy-app" repository and click "Import".
+4. Open "Environment Variables" and add these 5 variables:
+   - NEXT_PUBLIC_APP_URL          = https://ledgerfy.in
+   - NEXT_PUBLIC_SUPABASE_URL     = (paste your Supabase Project URL)
+   - NEXT_PUBLIC_SUPABASE_ANON_KEY = (paste your Supabase anon public key)
+   - SUPABASE_SERVICE_ROLE_KEY    = (paste your Supabase service_role key)
+   - GSP_PROVIDER                 = mock
+5. Click "Deploy".
+
+STEP 3: CONNECT YOUR DOMAIN (ledgerfy.in)
+1. In Vercel, go to your project -> "Settings" -> "Domains".
+2. Type "ledgerfy.in" and click "Add" (also add "www.ledgerfy.in").
+3. Vercel will show you an A record (e.g. 76.76.21.21) and a CNAME record.
+4. Log into the website where you bought ledgerfy.in (GoDaddy / BigRock / Namecheap),
+   open DNS Settings, and add those exact records.
+5. Wait 10 minutes and open https://ledgerfy.in in your browser!

@@ -12,7 +12,7 @@ export async function createSupabaseServerClient() {
         getAll() {
           return cookieStore.getAll();
         },
-        setAll(cookiesToSet:{ name: string; value: string; options?: any }[]) {
+        setAll(cookiesToSet: { name: string; value: string; options?: any }[]) {
           try {
             cookiesToSet.forEach(({ name, value, options }) =>
               cookieStore.set(name, value, options)
@@ -26,10 +26,6 @@ export async function createSupabaseServerClient() {
   );
 }
 
-/**
- * Service-role client strictly for server-only cache writes (e.g., gstin_lookup_cache).
- * NEVER expose this key to the browser.
- */
 export function createSupabaseAdminClient() {
   return createClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -38,9 +34,6 @@ export function createSupabaseAdminClient() {
   );
 }
 
-/**
- * Verifies logged-in user and resolves their active Ledgerfy organization.
- */
 export async function requireOrgContext() {
   const supabase = await createSupabaseServerClient();
   const { data: { user }, error: authError } = await supabase.auth.getUser();

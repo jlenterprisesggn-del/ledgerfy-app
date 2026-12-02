@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { GST_STATES } from "@/lib/gst/validators";
+import LedgerfyLogo from "@/components/LedgerfyLogo";
 
 export default function OnboardingPage() {
   const router = useRouter();
@@ -89,16 +90,13 @@ export default function OnboardingPage() {
       <div className="max-w-2xl mx-auto space-y-6">
         {/* Header */}
         <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-brand-600 text-white flex items-center justify-center font-extrabold">L</div>
-            <div>
-              <div className="font-extrabold text-ink-900">Ledgerfy Business Setup</div>
-              <div className="text-xs text-ink-600">Step {step} of 3 · Configure your GST workspace</div>
-            </div>
+          <div className="space-y-1">
+            <LedgerfyLogo variant="light" size="md" showTagline />
+            <div className="text-xs text-ink-600">Step {step} of 3 · Business Workspace Setup</div>
           </div>
           <div className="flex gap-1.5">
             {[1, 2, 3].map((s) => (
-              <div key={s} className={`h-2 w-8 rounded-full ${s <= step ? "bg-brand-600" : "bg-ink-200"}`} />
+              <div key={s} className={`h-2 w-8 rounded-full ${s <= step ? "bg-ledgerfy-gradient" : "bg-ink-200"}`} />
             ))}
           </div>
         </div>
@@ -134,7 +132,7 @@ export default function OnboardingPage() {
                     type="button"
                     onClick={handleFetchGstin}
                     disabled={fetchingGstin}
-                    className="px-4 py-2 rounded-xl bg-brand-600 hover:bg-brand-700 text-white text-xs font-bold shrink-0"
+                    className="px-4 py-2 rounded-xl bg-ledgerfy-gradient bg-ledgerfy-gradient-hover text-white text-xs font-bold shrink-0"
                   >
                     {fetchingGstin ? "Fetching..." : "Fetch GSTIN"}
                   </button>
@@ -190,7 +188,7 @@ export default function OnboardingPage() {
                     setError("");
                     setStep(2);
                   }}
-                  className="px-5 py-2.5 rounded-xl bg-brand-600 hover:bg-brand-700 text-white text-xs font-bold"
+                  className="px-5 py-2.5 rounded-xl bg-ledgerfy-gradient bg-ledgerfy-gradient-hover text-white text-xs font-bold"
                 >
                   Next: Bank &amp; Invoice Series &rarr;
                 </button>
@@ -230,7 +228,7 @@ export default function OnboardingPage() {
 
               <div className="flex justify-between pt-2">
                 <button type="button" onClick={() => setStep(1)} className="px-4 py-2 rounded-xl border border-ink-200 text-xs font-semibold">&larr; Back</button>
-                <button type="button" onClick={() => setStep(3)} className="px-5 py-2.5 rounded-xl bg-brand-600 hover:bg-brand-700 text-white text-xs font-bold">
+                <button type="button" onClick={() => setStep(3)} className="px-5 py-2.5 rounded-xl bg-ledgerfy-gradient bg-ledgerfy-gradient-hover text-white text-xs font-bold">
                   Next: Review &amp; Launch &rarr;
                 </button>
               </div>
@@ -263,7 +261,7 @@ export default function OnboardingPage() {
                   type="button"
                   disabled={submitting}
                   onClick={handleCompleteOnboarding}
-                  className="px-6 py-2.5 rounded-xl bg-brand-600 hover:bg-brand-700 disabled:opacity-60 text-white text-xs font-bold shadow-sm"
+                  className="px-6 py-2.5 rounded-xl bg-ledgerfy-gradient bg-ledgerfy-gradient-hover disabled:opacity-60 text-white text-xs font-bold shadow-sm"
                 >
                   {submitting ? "Creating Workspace..." : "Launch Ledgerfy Workspace"}
                 </button>

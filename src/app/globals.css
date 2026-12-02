@@ -3,6 +3,35 @@
 @tailwind utilities;
 
 body {
-  background-color: #f6f8fa;
-  color: #0f172a;
+  background-color: #f6f8fb;
+  color: #0b162c;
+}
+
+.bg-ledgerfy-gradient {
+  background: linear-gradient(135deg, #4f46e5 0%, #2563eb 50%, #10b981 100%);
+}
+
+.bg-ledgerfy-gradient-hover:hover {
+  filter: brightness(1.06);
+}
+
+@media print {
+  body * {
+    visibility: hidden !important;
+  }
+  #print-area,
+  #print-area * {
+    visibility: visible !important;
+  }
+  #print-area {
+    position: fixed !important;
+    left: 0 !important;
+    top: 0 !important;
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 10mm !important;
+    background: #ffffff !important;
+    box-shadow: none !important;
+    border: none !important;
+  }
 }

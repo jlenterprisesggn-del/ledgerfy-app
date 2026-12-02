@@ -26,10 +26,13 @@ const CreateInvoiceSchema = z.object({
   buyerGstin: z.string().optional().default(''),
   buyerStateCode: z.string().length(2),
   buyerAddress: z.string().min(1),
-  buyerPincode: z.string().length(6),
+  buyerPincode: z.string().min(4).max(6),
   buyerPhone: z.string().optional().default(''),
   freightAmount: z.number().nonnegative().default(0),
   freightGstRate: z.number().min(0).max(28).default(18),
+  paymentStatus: z.enum(['Unpaid', 'Partial', 'Paid']).optional().default('Unpaid'),
+  paidAmount: z.number().nonnegative().optional().default(0),
+  paymentRef: z.string().optional().default(''),
   notes: z.string().optional().default(''),
   items: z.array(InvoiceItemSchema).min(1),
 });
@@ -41,10 +44,10 @@ export async function GET() {
       .from('invoices')
       .select('*, invoice_items(*)')
       .eq('org_id', orgId)
-      .order('invoice_date', { ascending: false });
+      .order('created_at', { ascending: false });
 
     if (error) throw error;
-    return NextResponse.json({ invoices: data });
+    return NextResponse.json({ invoices: data || [] });
   } catch (err: any) {
     return NextResponse.json({ error: err.message }, { status: err.message === 'UNAUTHORIZED' ? 401 : 500 });
   }
@@ -61,7 +64,6 @@ export async function POST(req: NextRequest) {
     const body = parsed.data;
     const isInterState = org.state_code !== body.buyerStateCode;
 
-    // Server-side GST calculation (prevents client-side tampering)
     let taxableTotal = 0;
     let totalTax = 0;
     let taxableConsignmentWithGst = 0;
@@ -104,8 +106,9 @@ export async function POST(req: NextRequest) {
 
     const ewbLimit = getApplicableEwbLimit(org.state_code, body.buyerStateCode);
     const ewbRequired = body.docType !== 'Proforma Invoice' && taxableConsignmentWithGst > ewbLimit;
-
     const invoiceNumber = `${org.invoice_prefix}${String(org.next_invoice_seq).padStart(4, '0')}`;
+
+    const finalPaid = body.paymentStatus === 'Paid' ? grandTotal : body.paymentStatus === 'Unpaid' ? 0 : Math.min(grandTotal, body.paidAmount);
 
     const { data: invoice, error: invError } = await supabase
       .from('invoices')
@@ -133,6 +136,9 @@ export async function POST(req: NextRequest) {
         igst_total: igstTotal,
         round_off: roundOff,
         grand_total: grandTotal,
+        payment_status: body.paymentStatus,
+        paid_amount: finalPaid,
+        payment_ref: body.paymentRef,
         ewb_required: ewbRequired,
         notes: body.notes,
       })
@@ -141,18 +147,18 @@ export async function POST(req: NextRequest) {
 
     if (invError) throw invError;
 
-    const { error: linesErr } = await supabase
+    const { data: insertedLines, error: linesErr } = await supabase
       .from('invoice_items')
-      .insert(computedLines.map((l) => ({ ...l, invoice_id: invoice.id })));
+      .insert(computedLines.map((l) => ({ ...l, invoice_id: invoice.id })))
+      .select();
     if (linesErr) throw linesErr;
 
-    // Increment invoice sequence
     await supabase
       .from('organizations')
       .update({ next_invoice_seq: org.next_invoice_seq + 1 })
       .eq('id', orgId);
 
-    return NextResponse.json({ invoice, ewbRequired, ewbLimit }, { status: 201 });
+    return NextResponse.json({ invoice: { ...invoice, invoice_items: insertedLines }, ewbRequired, ewbLimit }, { status: 201 });
   } catch (err: any) {
     return NextResponse.json({ error: err.message }, { status: err.message === 'UNAUTHORIZED' ? 401 : 500 });
   }

@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
+import LedgerfyLogo from "@/components/LedgerfyLogo";
 
 export default function LoginPage() {
   const router = useRouter();
@@ -68,15 +69,7 @@ export default function LoginPage() {
     <div className="min-h-screen flex flex-col lg:flex-row bg-ink-50">
       {/* Left Brand Panel */}
       <div className="lg:w-5/12 bg-ink-900 text-white p-8 lg:p-12 flex flex-col justify-between">
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-brand-500 to-brand-800 flex items-center justify-center font-extrabold text-lg">
-            L
-          </div>
-          <div>
-            <div className="font-extrabold text-lg tracking-tight">Ledgerfy</div>
-            <div className="text-xs text-brand-200">ledgerfy.in · GST &amp; E-Way Bill OS</div>
-          </div>
-        </div>
+        <LedgerfyLogo variant="dark" size="lg" showTagline />
 
         <div className="my-10 space-y-5">
           <span className="inline-block px-3 py-1 rounded-full bg-brand-900/80 border border-brand-500/40 text-brand-200 text-xs font-semibold">
@@ -161,7 +154,7 @@ export default function LoginPage() {
             <button
               type="submit"
               disabled={loading}
-              className="w-full py-2.5 rounded-xl bg-brand-600 hover:bg-brand-700 disabled:opacity-60 text-white text-sm font-bold shadow-sm transition"
+              className="w-full py-2.5 rounded-xl bg-ledgerfy-gradient bg-ledgerfy-gradient-hover disabled:opacity-60 text-white text-sm font-bold shadow-sm transition"
             >
               {loading
                 ? "Please wait..."

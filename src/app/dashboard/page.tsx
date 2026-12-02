@@ -20,17 +20,21 @@ export default async function DashboardPage() {
 
   const org = membership.organizations as Record<string, any>;
 
-  const [{ count: invCount }, { count: ewbCount }, { count: itemCount }] = await Promise.all([
-    supabase.from('invoices').select('*', { count: 'exact', head: true }).eq('org_id', org.id),
-    supabase.from('eway_bills').select('*', { count: 'exact', head: true }).eq('org_id', org.id),
-    supabase.from('items').select('*', { count: 'exact', head: true }).eq('org_id', org.id),
+  const [invRes, ewbRes, itemRes, partyRes] = await Promise.all([
+    supabase.from('invoices').select('*, invoice_items(*)').eq('org_id', org.id).order('created_at', { ascending: false }),
+    supabase.from('eway_bills').select('*').eq('org_id', org.id).order('generated_at', { ascending: false }),
+    supabase.from('items').select('*').eq('org_id', org.id).order('created_at', { ascending: false }),
+    supabase.from('parties').select('*').eq('org_id', org.id).order('created_at', { ascending: false }),
   ]);
 
   return (
     <DashboardClient
       userEmail={user.email || ''}
-      org={org}
-      counts={{ invoices: invCount || 0, ewbs: ewbCount || 0, items: itemCount || 0 }}
+      initialOrg={org}
+      initialInvoices={invRes.data || []}
+      initialEwbs={ewbRes.data || []}
+      initialItems={itemRes.data || []}
+      initialParties={partyRes.data || []}
     />
   );
 }

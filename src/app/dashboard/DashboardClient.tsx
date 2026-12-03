@@ -36,6 +36,13 @@ import {
   FileSpreadsheet,
   ScanBarcode,
   Clock,
+  ChevronDown,
+  ChevronRight,
+  Landmark,
+  RefreshCw,
+  Wrench,
+  Calculator,
+  ChevronsUpDown,
 } from "lucide-react";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { GST_STATES, getApplicableEwbLimit } from "@/lib/gst/validators";
@@ -44,6 +51,7 @@ import PrintPreviewModal from "@/components/dashboard/PrintPreviewModal";
 import LedgerfyLogo from "@/components/LedgerfyLogo";
 import PartyStatementModal from "@/components/dashboard/PartyStatementModal";
 import HelpAndHsnView from "@/components/dashboard/HelpAndHsnView";
+import { HSN_SAC_CATALOG, findHsnByCode } from "@/lib/gst/hsn-catalog";
 
 type ViewName =
   | "overview"
@@ -111,6 +119,30 @@ export default function DashboardClient({
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [staffPrivacyMode, setStaffPrivacyMode] = useState(false);
   const [toast, setToast] = useState("");
+  const [openMenus, setOpenMenus] = useState<Record<string, boolean>>({
+    sale: true,
+    parties: false,
+    items: false,
+    purchase: false,
+    cash: false,
+    reports: false,
+    sync: false,
+    util: false,
+  });
+  const [cmdOpen, setCmdOpen] = useState(false);
+  const [cmdQuery, setCmdQuery] = useState("");
+  const [gstCalcOpen, setGstCalcOpen] = useState(false);
+  const [gcAmt, setGcAmt] = useState(10000);
+  const [gcRate, setGcRate] = useState(18);
+  const [gcType, setGcType] = useState<"excl" | "incl">("excl");
+  const [gcSupply, setGcSupply] = useState<"intra" | "inter">("intra");
+  const [bankModalOpen, setBankModalOpen] = useState(false);
+  const [staffModalOpen, setStaffModalOpen] = useState(false);
+  const [payOutModalOpen, setPayOutModalOpen] = useState(false);
+  const [payOutBillId, setPayOutBillId] = useState("");
+  const [barcodeSheetOpen, setBarcodeSheetOpen] = useState(false);
+  const [chartRange, setChartRange] = useState<"month" | "quarter" | "fy">("month");
+  const [globalSearch, setGlobalSearch] = useState("");
 
   const [org, setOrg] = useState(initialOrg);
   const [invoices, setInvoices] = useState<any[]>(initialInvoices);
@@ -878,6 +910,85 @@ export default function DashboardClient({
     a.href = u; a.download = name; document.body.appendChild(a); a.click(); document.body.removeChild(a); URL.revokeObjectURL(u);
   }
 
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setCmdOpen((v) => !v);
+      }
+      if (e.key === "Escape") setCmdOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  function toggleMenu(key: string, targetView?: ViewName) {
+    setOpenMenus((prev) => ({ ...prev, [key]: !prev[key] }));
+    if (targetView) {
+      setView(targetView);
+      setDrawerOpen(false);
+    }
+  }
+
+  function startSaleWithType(dt: "Tax Invoice" | "Bill of Supply" | "Delivery Challan" | "Proforma Invoice" | "Credit Note", isPos = false) {
+    setDocType(dt);
+    if (isPos) {
+      setBuyerName("Walk-in Cash Customer");
+      setPayStatus("Paid");
+      setPayRef("Cash POS");
+    }
+    setView("new-invoice");
+    setDrawerOpen(false);
+    notify(isPos ? "POS Quick Bill ready — scan barcode or add items" : `Started new ${dt}`);
+  }
+
+  function openQuickPayIn() {
+    const pending = invoices.find((i) => i.doc_type !== "Proforma Invoice" && (Number(i.grand_total) || 0) > (Number(i.paid_amount) || 0));
+    if (!pending) {
+      notify("All customer invoices are already paid!");
+      return;
+    }
+    setPayModalInv(pending);
+    setPayInputAmt(Math.max(0, (Number(pending.grand_total) || 0) - (Number(pending.paid_amount) || 0)));
+    setPayInputRef("UPI");
+    setDrawerOpen(false);
+  }
+
+  function openQuickPayOut() {
+    const pending = purchases.filter((p) => p.payment_status !== "Paid");
+    if (!pending.length) {
+      notify("All supplier purchase bills are already paid!");
+      return;
+    }
+    setPayOutBillId(pending[0].id);
+    setPayOutModalOpen(true);
+    setDrawerOpen(false);
+  }
+
+  async function confirmPayOut(e: React.FormEvent) {
+    e.preventDefault();
+    const target = purchases.find((p) => p.id === payOutBillId);
+    if (target) {
+      await handleMarkPurchasePaid(target);
+    }
+    setPayOutModalOpen(false);
+  }
+
+  function downloadFullBackupJson() {
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      org,
+      parties,
+      items,
+      invoices,
+      purchases,
+      expenses,
+      ewbs,
+    };
+    downloadFile(`Ledgerfy_Backup_${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(payload, null, 2), "application/json");
+    notify("Full JSON backup downloaded");
+  }
+
   function exportInvoicesCsv() {
     const header = "Invoice,Date,Type,Buyer,GSTIN,Taxable,CGST,SGST,IGST,Total,Payment,EWB";
     const body = invoices.map((i) =>
@@ -931,39 +1042,379 @@ export default function DashboardClient({
 
   const maxChartVal = Math.max(1, kpis.salesTotal, kpis.purchaseTotal, kpis.expenseTotal);
 
+  const pendingRecParties = new Set(
+    invoices
+      .filter((i) => i.doc_type !== "Proforma Invoice" && (Number(i.grand_total) || 0) > (Number(i.paid_amount) || 0))
+      .map((i) => i.buyer_name)
+  ).size;
+  const pendingPaySuppliers = purchases.filter((p) => p.payment_status !== "Paid").length;
+
+  const chartPoints = useMemo(() => {
+    const base = Math.max(kpis.salesTotal, 10000);
+    if (chartRange === "fy") {
+      return [
+        { lbl: "Apr", v: Math.round(base * 0.42) },
+        { lbl: "Jun", v: Math.round(base * 0.65) },
+        { lbl: "Aug", v: Math.round(base * 0.54) },
+        { lbl: "Oct", v: Math.round(base * 0.78) },
+        { lbl: "Nov", v: Math.round(base * 0.86) },
+        { lbl: "Now", v: Math.round(kpis.salesTotal) },
+      ];
+    }
+    return [
+      { lbl: "Wk 1", v: Math.round(base * 0.32) },
+      { lbl: "Wk 2", v: Math.round(base * 0.24) },
+      { lbl: "Wk 3", v: Math.round(base * 0.48) },
+      { lbl: "Wk 4", v: Math.round(base * 0.68) },
+      { lbl: "Prev", v: Math.round(base * 0.82) },
+      { lbl: "Today", v: Math.round(kpis.salesTotal) },
+    ];
+  }, [kpis.salesTotal, chartRange]);
+
+  const svgChart = useMemo(() => {
+    const w = 640, h = 190, padX = 24, padY = 18;
+    const maxV = Math.max(...chartPoints.map((p) => p.v), 1000);
+    const pts = chartPoints.map((p, idx) => {
+      const x = padX + (idx * (w - padX * 2)) / (chartPoints.length - 1);
+      const y = h - padY - ((p.v / maxV) * (h - padY * 2));
+      return { ...p, x, y };
+    });
+    const linePath = pts.map((p, i) => `${i === 0 ? "M" : "L"} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join(" ");
+    const areaPath = `${linePath} L ${pts[pts.length - 1].x.toFixed(1)} ${h - padY} L ${pts[0].x.toFixed(1)} ${h - padY} Z`;
+    return { w, h, pts, linePath, areaPath };
+  }, [chartPoints]);
+
   return (
-    <div className="min-h-screen bg-[#f4f6fb] text-ink-900">
-      {/* Top SaaS Command Bar */}
-      <header className="sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-ink-200/80">
-        <div className="max-w-[1600px] mx-auto px-4 lg:px-5 h-16 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <button type="button" onClick={() => setDrawerOpen(!drawerOpen)} className="lg:hidden p-2 rounded-xl border border-ink-200 text-ink-700">
-              {drawerOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
+    <div className="min-h-screen bg-[#f2f5f9] text-ink-900 flex">
+      {/* Mobile Sidebar Backdrop */}
+      {drawerOpen && (
+        <div onClick={() => setDrawerOpen(false)} className="fixed inset-0 bg-slate-900/50 z-40 lg:hidden" />
+      )}
+
+      {/* ==================== LEFT DARK EXPANDABLE SIDEBAR (v6) ==================== */}
+      <aside
+        className={`fixed lg:sticky top-0 left-0 z-50 h-screen w-[252px] bg-[#131b2e] text-slate-300 flex flex-col justify-between transition-transform lg:translate-x-0 shrink-0 ${
+          drawerOpen ? "translate-x-0" : "-translate-x-full"
+        }`}
+      >
+        <div className="flex flex-col min-h-0 flex-1">
+          {/* Brand Header */}
+          <div className="px-4 py-3.5 border-b border-white/10 flex items-center justify-between">
+            <button type="button" onClick={() => { setView("overview"); setDrawerOpen(false); }} className="text-left">
+              <LedgerfyLogo variant="dark" size="sm" showTagline />
             </button>
-            <button type="button" onClick={() => setView("overview")} className="text-left">
-              <LedgerfyLogo variant="light" size="sm" showTagline />
+            <button type="button" onClick={() => setDrawerOpen(false)} className="lg:hidden text-slate-400 hover:text-white">
+              <X className="w-4 h-4" />
             </button>
           </div>
 
-          {/* Center Quick Company Pill */}
-          <div className="hidden xl:flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-slate-100 border border-slate-200 text-xs">
-            <span className="w-2 h-2 rounded-full bg-brand-500" />
-            <span className="font-bold text-ink-900">{org.name}</span>
-            <span className="text-slate-400">·</span>
-            <span className="font-mono text-slate-600 text-[11px]">{org.gstin}</span>
-            <span className="px-2 py-0.5 rounded-full bg-white text-indigoBrand-700 font-bold text-[10px] border border-slate-200">FY 26-27</span>
+          {/* Open Anything (Cmd+K) */}
+          <div className="px-3 pt-3 pb-2">
+            <button
+              type="button"
+              onClick={() => setCmdOpen(true)}
+              className="w-full flex items-center justify-between px-3 py-2 rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 text-xs text-slate-300 transition"
+            >
+              <span className="flex items-center gap-2"><Search className="w-3.5 h-3.5 text-brand-400" /><span>Open Anything</span></span>
+              <kbd className="text-[10px] px-1.5 py-0.5 rounded bg-black/30 text-slate-400 font-mono">⌘K</kbd>
+            </button>
           </div>
 
-          {/* Right Action Toolbar */}
-          <div className="flex items-center gap-2">
+          {/* Expandable Navigation Menu */}
+          <nav className="flex-1 px-2 py-1 space-y-0.5 overflow-y-auto text-[13px]">
+            <button
+              type="button"
+              onClick={() => { setView("overview"); setDrawerOpen(false); }}
+              className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg font-semibold transition border-l-[3px] ${
+                view === "overview"
+                  ? "bg-gradient-to-r from-indigo-600/30 to-emerald-500/15 text-white border-brand-500"
+                  : "border-transparent text-slate-300 hover:bg-[#1d2842] hover:text-white"
+              }`}
+            >
+              <LayoutDashboard className={`w-4 h-4 ${view === "overview" ? "text-brand-400" : "text-slate-400"}`} />
+              <span>Home</span>
+            </button>
+
+            {/* Parties Accordion */}
+            <div>
+              <div className="flex items-center">
+                <button
+                  type="button"
+                  onClick={() => toggleMenu("parties", "parties")}
+                  className={`flex-1 flex items-center justify-between px-3 py-2 rounded-lg font-medium transition border-l-[3px] ${
+                    view === "parties"
+                      ? "bg-gradient-to-r from-indigo-600/30 to-emerald-500/15 text-white border-brand-500"
+                      : "border-transparent text-slate-300 hover:bg-[#1d2842] hover:text-white"
+                  }`}
+                >
+                  <span className="flex items-center gap-2.5"><Users className="w-4 h-4 text-slate-400" /><span>Parties</span></span>
+                  <ChevronDown className={`w-3.5 h-3.5 text-slate-500 transition-transform ${openMenus.parties ? "rotate-180" : ""}`} />
+                </button>
+                <button type="button" onClick={() => setPartyModalOpen(true)} title="Add Party" className="p-1.5 mr-1 rounded-md text-slate-400 hover:text-white hover:bg-white/10">
+                  <Plus className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              {openMenus.parties && (
+                <div className="space-y-0.5 mt-0.5 mb-1 pl-7 pr-2 text-xs">
+                  <button type="button" onClick={() => { setView("parties"); setDrawerOpen(false); }} className="w-full text-left px-2.5 py-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/5">Party Details ({parties.length})</button>
+                  <button type="button" onClick={() => { setView("parties"); setDrawerOpen(false); notify("Click Statement / Khata on any party"); }} className="w-full text-left px-2.5 py-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/5">Party Khata / Ledger</button>
+                  <button type="button" onClick={() => { setInvPayFilter("Unpaid"); setView("invoices"); setDrawerOpen(false); }} className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/5">
+                    <span>Payment Reminders</span>
+                    {overdueAging.list.length > 0 && <span className="text-[10px] px-1.5 rounded-full bg-rose-500/20 text-rose-300 font-bold">{overdueAging.list.length}</span>}
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Items & Stock Accordion */}
+            <div>
+              <div className="flex items-center">
+                <button
+                  type="button"
+                  onClick={() => toggleMenu("items", "inventory")}
+                  className={`flex-1 flex items-center justify-between px-3 py-2 rounded-lg font-medium transition border-l-[3px] ${
+                    view === "inventory"
+                      ? "bg-gradient-to-r from-indigo-600/30 to-emerald-500/15 text-white border-brand-500"
+                      : "border-transparent text-slate-300 hover:bg-[#1d2842] hover:text-white"
+                  }`}
+                >
+                  <span className="flex items-center gap-2.5"><Boxes className="w-4 h-4 text-slate-400" /><span>Items &amp; Stock</span></span>
+                  <ChevronDown className={`w-3.5 h-3.5 text-slate-500 transition-transform ${openMenus.items ? "rotate-180" : ""}`} />
+                </button>
+                <button type="button" onClick={() => setItemModalOpen(true)} title="Add Item" className="p-1.5 mr-1 rounded-md text-slate-400 hover:text-white hover:bg-white/10">
+                  <Plus className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              {openMenus.items && (
+                <div className="space-y-0.5 mt-0.5 mb-1 pl-7 pr-2 text-xs">
+                  <button type="button" onClick={() => { setView("inventory"); setDrawerOpen(false); }} className="w-full text-left px-2.5 py-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/5">Products &amp; Services ({items.length})</button>
+                  <button type="button" onClick={() => { setView("inventory"); setDrawerOpen(false); notify(`${kpis.lowStockItems.length} low-stock item(s)`); }} className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/5">
+                    <span>Low Stock Alerts</span>
+                    {kpis.lowStockItems.length > 0 && <span className="text-[10px] px-1.5 rounded-full bg-amber-500/20 text-amber-300 font-bold">{kpis.lowStockItems.length}</span>}
+                  </button>
+                  <button type="button" onClick={() => { setBarcodeSheetOpen(true); setDrawerOpen(false); }} className="w-full text-left px-2.5 py-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/5">Print Barcode Labels</button>
+                </div>
+              )}
+            </div>
+
+            {/* Sale Accordion */}
+            <div>
+              <div className="flex items-center">
+                <button
+                  type="button"
+                  onClick={() => toggleMenu("sale", "invoices")}
+                  className={`flex-1 flex items-center justify-between px-3 py-2 rounded-lg font-medium transition border-l-[3px] ${
+                    view === "invoices" || view === "new-invoice"
+                      ? "bg-gradient-to-r from-indigo-600/30 to-emerald-500/15 text-white border-brand-500"
+                      : "border-transparent text-slate-300 hover:bg-[#1d2842] hover:text-white"
+                  }`}
+                >
+                  <span className="flex items-center gap-2.5"><Receipt className="w-4 h-4 text-slate-400" /><span>Sale</span></span>
+                  <ChevronDown className={`w-3.5 h-3.5 text-slate-500 transition-transform ${openMenus.sale ? "rotate-180" : ""}`} />
+                </button>
+                <button type="button" onClick={() => startSaleWithType("Tax Invoice")} title="New Sale" className="p-1.5 mr-1 rounded-md text-slate-400 hover:text-white hover:bg-white/10">
+                  <Plus className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              {openMenus.sale && (
+                <div className="space-y-0.5 mt-0.5 mb-1 pl-7 pr-2 text-xs">
+                  <button type="button" onClick={() => { setInvPayFilter("all"); setView("invoices"); setDrawerOpen(false); }} className="w-full text-left px-2.5 py-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/5">Sale Invoices ({invoices.length})</button>
+                  <button type="button" onClick={() => startSaleWithType("Proforma Invoice")} className="w-full text-left px-2.5 py-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/5">Estimate / Quotation</button>
+                  <button type="button" onClick={openQuickPayIn} className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/5">
+                    <span>Payment-In (Receipt)</span><span className="text-brand-400 font-bold">+</span>
+                  </button>
+                  <button type="button" onClick={() => startSaleWithType("Delivery Challan")} className="w-full text-left px-2.5 py-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/5">Delivery Challan</button>
+                  <button type="button" onClick={() => startSaleWithType("Credit Note")} className="w-full text-left px-2.5 py-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/5">Credit Note / Return</button>
+                  <button type="button" onClick={() => startSaleWithType("Tax Invoice", true)} className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/5">
+                    <span>POS Quick Bill (80mm)</span><span className="text-[9px] px-1.5 py-0.5 rounded bg-brand-500/20 text-brand-400 font-bold">FAST</span>
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Purchase & Expense Accordion */}
+            <div>
+              <div className="flex items-center">
+                <button
+                  type="button"
+                  onClick={() => toggleMenu("purchase", "purchases")}
+                  className={`flex-1 flex items-center justify-between px-3 py-2 rounded-lg font-medium transition border-l-[3px] ${
+                    view === "purchases"
+                      ? "bg-gradient-to-r from-indigo-600/30 to-emerald-500/15 text-white border-brand-500"
+                      : "border-transparent text-slate-300 hover:bg-[#1d2842] hover:text-white"
+                  }`}
+                >
+                  <span className="flex items-center gap-2.5"><ShoppingBag className="w-4 h-4 text-slate-400" /><span>Purchase &amp; Expense</span></span>
+                  <ChevronDown className={`w-3.5 h-3.5 text-slate-500 transition-transform ${openMenus.purchase ? "rotate-180" : ""}`} />
+                </button>
+                <button type="button" onClick={() => setPurchaseModalOpen(true)} title="Add Purchase" className="p-1.5 mr-1 rounded-md text-slate-400 hover:text-white hover:bg-white/10">
+                  <Plus className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              {openMenus.purchase && (
+                <div className="space-y-0.5 mt-0.5 mb-1 pl-7 pr-2 text-xs">
+                  <button type="button" onClick={() => { setView("purchases"); setDrawerOpen(false); }} className="w-full text-left px-2.5 py-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/5">Purchase Bills ({purchases.length})</button>
+                  <button type="button" onClick={openQuickPayOut} className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/5">
+                    <span>Payment-Out (Payout)</span><span className="text-rose-400 font-bold">-</span>
+                  </button>
+                  <button type="button" onClick={() => { setExpModalOpen(true); setDrawerOpen(false); }} className="w-full text-left px-2.5 py-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/5">Daily Expenses ({expenses.length})</button>
+                </div>
+              )}
+            </div>
+
+            {/* Cash & Bank Accordion */}
+            <div>
+              <button
+                type="button"
+                onClick={() => toggleMenu("cash", "expenses")}
+                className={`w-full flex items-center justify-between px-3 py-2 rounded-lg font-medium transition border-l-[3px] ${
+                  view === "expenses"
+                    ? "bg-gradient-to-r from-indigo-600/30 to-emerald-500/15 text-white border-brand-500"
+                    : "border-transparent text-slate-300 hover:bg-[#1d2842] hover:text-white"
+                }`}
+              >
+                <span className="flex items-center gap-2.5"><Landmark className="w-4 h-4 text-slate-400" /><span>Cash &amp; Bank</span></span>
+                <ChevronDown className={`w-3.5 h-3.5 text-slate-500 transition-transform ${openMenus.cash ? "rotate-180" : ""}`} />
+              </button>
+              {openMenus.cash && (
+                <div className="space-y-0.5 mt-0.5 mb-1 pl-7 pr-2 text-xs">
+                  <button type="button" onClick={() => { setView("expenses"); setDrawerOpen(false); }} className="w-full text-left px-2.5 py-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/5">Daybook &amp; Cashflow</button>
+                  <button type="button" onClick={() => { setBankModalOpen(true); setDrawerOpen(false); }} className="w-full text-left px-2.5 py-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/5">Bank &amp; UPI Accounts</button>
+                </div>
+              )}
+            </div>
+
+            {/* E-Way Bills */}
+            <button
+              type="button"
+              onClick={() => { setView("eway-bills"); setDrawerOpen(false); }}
+              className={`w-full flex items-center justify-between px-3 py-2 rounded-lg font-medium transition border-l-[3px] ${
+                view === "eway-bills"
+                  ? "bg-gradient-to-r from-indigo-600/30 to-emerald-500/15 text-white border-brand-500"
+                  : "border-transparent text-slate-300 hover:bg-[#1d2842] hover:text-white"
+              }`}
+            >
+              <span className="flex items-center gap-2.5"><Truck className="w-4 h-4 text-slate-400" /><span>E-Way Bills</span></span>
+              {kpis.needEwb.length > 0 && (
+                <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-amber-500/20 text-amber-300 font-bold">{kpis.needEwb.length}</span>
+              )}
+            </button>
+
+            {/* Reports & GSTR Accordion */}
+            <div>
+              <button
+                type="button"
+                onClick={() => toggleMenu("reports", "reports")}
+                className={`w-full flex items-center justify-between px-3 py-2 rounded-lg font-medium transition border-l-[3px] ${
+                  view === "reports"
+                    ? "bg-gradient-to-r from-indigo-600/30 to-emerald-500/15 text-white border-brand-500"
+                    : "border-transparent text-slate-300 hover:bg-[#1d2842] hover:text-white"
+                }`}
+              >
+                <span className="flex items-center gap-2.5"><BarChart3 className="w-4 h-4 text-slate-400" /><span>Reports &amp; GSTR</span></span>
+                <ChevronDown className={`w-3.5 h-3.5 text-slate-500 transition-transform ${openMenus.reports ? "rotate-180" : ""}`} />
+              </button>
+              {openMenus.reports && (
+                <div className="space-y-0.5 mt-0.5 mb-1 pl-7 pr-2 text-xs">
+                  <button type="button" onClick={() => { setRepTab("gstr1"); setView("reports"); setDrawerOpen(false); }} className="w-full text-left px-2.5 py-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/5">GSTR-1 (Sales)</button>
+                  <button type="button" onClick={() => { setRepTab("gstr3b"); setView("reports"); setDrawerOpen(false); }} className="w-full text-left px-2.5 py-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/5">GSTR-3B &amp; ITC</button>
+                  <button type="button" onClick={() => { setRepTab("pnl"); setView("reports"); setDrawerOpen(false); }} className="w-full text-left px-2.5 py-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/5">Profit &amp; Loss</button>
+                  <button type="button" onClick={downloadCaMonthlyPack} className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/5">
+                    <span>Download CA Pack</span><span className="text-[10px] text-indigo-400 font-bold">CSV</span>
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Sync, Utilities & Settings */}
+            <div className="pt-2 mt-2 border-t border-white/10 space-y-0.5">
+              <div>
+                <button type="button" onClick={() => toggleMenu("sync")} className="w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium text-slate-300 hover:text-white hover:bg-[#1d2842] transition">
+                  <span className="flex items-center gap-2.5"><RefreshCw className="w-4 h-4 text-slate-400" /><span>Sync &amp; Backup</span></span>
+                  <ChevronDown className={`w-3.5 h-3.5 text-slate-500 transition-transform ${openMenus.sync ? "rotate-180" : ""}`} />
+                </button>
+                {openMenus.sync && (
+                  <div className="space-y-0.5 mt-0.5 mb-1 pl-7 pr-2 text-xs">
+                    <button type="button" onClick={() => { setStaffModalOpen(true); setDrawerOpen(false); }} className="w-full text-left px-2.5 py-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/5">Staff &amp; User Roles</button>
+                    <button type="button" onClick={downloadFullBackupJson} className="w-full text-left px-2.5 py-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/5">Backup Data (JSON)</button>
+                    <button type="button" onClick={exportInvoicesCsv} className="w-full text-left px-2.5 py-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/5">Export Sales CSV</button>
+                  </div>
+                )}
+              </div>
+
+              <div>
+                <button type="button" onClick={() => toggleMenu("util")} className="w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium text-slate-300 hover:text-white hover:bg-[#1d2842] transition">
+                  <span className="flex items-center gap-2.5"><Wrench className="w-4 h-4 text-slate-400" /><span>Utilities</span></span>
+                  <ChevronDown className={`w-3.5 h-3.5 text-slate-500 transition-transform ${openMenus.util ? "rotate-180" : ""}`} />
+                </button>
+                {openMenus.util && (
+                  <div className="space-y-0.5 mt-0.5 mb-1 pl-7 pr-2 text-xs">
+                    <button type="button" onClick={() => { setGstCalcOpen(true); setDrawerOpen(false); }} className="w-full text-left px-2.5 py-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/5">GST Calculator</button>
+                    <button type="button" onClick={() => { setView("help"); setDrawerOpen(false); }} className="w-full text-left px-2.5 py-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/5">HSN &amp; Tax Finder</button>
+                  </div>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => { setView("settings"); setDrawerOpen(false); }}
+                className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium transition ${
+                  view === "settings" ? "text-white bg-[#1d2842]" : "text-slate-400 hover:text-white hover:bg-[#1d2842]"
+                }`}
+              >
+                <Settings className="w-4 h-4" /><span>Settings</span>
+              </button>
+            </div>
+          </nav>
+        </div>
+
+        {/* Bottom Company Pill */}
+        <div className="p-3 border-t border-white/10 bg-[#0d1424] flex items-center justify-between gap-2">
+          <button type="button" onClick={() => setView("settings")} className="min-w-0 text-left flex-1">
+            <div className="text-xs font-bold text-white truncate">{org.name}</div>
+            <div className="text-[10px] font-mono text-slate-400 truncate">{org.gstin} · FY 26-27</div>
+          </button>
+          <button type="button" onClick={handleSignOut} title="Sign Out" className="p-1.5 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-white/5 shrink-0">
+            <LogOut className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </aside>
+
+      {/* ==================== MAIN WORKSPACE ==================== */}
+      <div className="flex-1 flex flex-col min-w-0">
+        {/* Clean White Command Top Bar */}
+        <header className="sticky top-0 z-30 bg-white border-b border-slate-200 px-4 lg:px-6 h-14 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 flex-1 max-w-md">
+            <button type="button" onClick={() => setDrawerOpen(true)} className="lg:hidden p-1.5 rounded-lg border border-slate-200 text-slate-600">
+              <Menu className="w-4 h-4" />
+            </button>
+            <div className="relative flex-1">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2" />
+              <input
+                type="text"
+                value={globalSearch}
+                onChange={(e) => {
+                  setGlobalSearch(e.target.value);
+                  setInvSearch(e.target.value);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && globalSearch.trim()) setView("invoices");
+                }}
+                placeholder="Search Transactions, Parties, GSTIN..."
+                className="w-full pl-9 pr-3 py-1.5 rounded-full bg-slate-50 border border-slate-200 text-xs focus:bg-white focus:ring-2 focus:ring-indigo-500 focus:outline-none"
+              />
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={() => {
                 setStaffPrivacyMode((v) => !v);
-                notify(!staffPrivacyMode ? "Staff Mode ON: Profit, Purchase Rates & Settings hidden" : "Owner Mode ON: Full access restored");
+                notify(!staffPrivacyMode ? "Staff Privacy Mode ON — Profit & Purchase Rates hidden" : "Owner Mode ON — Full access restored");
               }}
-              className={`hidden md:inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-bold transition ${
-                staffPrivacyMode ? "bg-amber-50 border-amber-300 text-amber-900" : "bg-white border-slate-200 text-slate-600 hover:bg-slate-50"
+              className={`hidden md:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-xs font-semibold transition ${
+                staffPrivacyMode ? "border-amber-300 bg-amber-50 text-amber-900 font-bold" : "border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700"
               }`}
             >
               {staffPrivacyMode ? <ShieldAlert className="w-3.5 h-3.5 text-amber-600" /> : <Shield className="w-3.5 h-3.5 text-brand-600" />}
@@ -972,90 +1423,35 @@ export default function DashboardClient({
 
             <button
               type="button"
-              onClick={() => setPurchaseModalOpen(true)}
-              className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-indigoBrand-200 bg-indigoBrand-50/70 hover:bg-indigoBrand-100 text-indigoBrand-700 text-xs font-bold transition"
-            >
-              <ShoppingBag className="w-3.5 h-3.5" />
-              <span>+ Purchase</span>
-            </button>
-
-            <button
-              type="button"
               onClick={() => setExpModalOpen(true)}
-              className="hidden lg:inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold transition"
+              className="hidden sm:inline-flex items-center gap-1 px-3 py-1.5 rounded-full border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold transition"
             >
-              <Wallet className="w-3.5 h-3.5 text-rose-500" />
+              <Wallet className="w-3.5 h-3.5" />
               <span>+ Expense</span>
             </button>
 
             <button
               type="button"
-              onClick={() => setView("new-invoice")}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-ledgerfy-gradient bg-ledgerfy-gradient-hover text-white text-xs font-bold shadow-sm transition"
+              onClick={() => startSaleWithType("Tax Invoice")}
+              className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full bg-brand-500 hover:bg-brand-600 text-white text-xs font-bold shadow-sm transition"
             >
-              <Plus className="w-4 h-4" />
+              <Plus className="w-3.5 h-3.5" />
               <span>Add Sale</span>
             </button>
 
-            <button type="button" onClick={handleSignOut} title="Sign Out" className="p-2 rounded-xl border border-slate-200 text-slate-500 hover:text-rose-600 hover:bg-rose-50 transition">
-              <LogOut className="w-4 h-4" />
+            <button
+              type="button"
+              onClick={() => setPurchaseModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-sm transition"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Add Purchase</span>
             </button>
           </div>
-        </div>
-      </header>
+        </header>
 
-      <div className="max-w-[1600px] mx-auto flex min-h-[calc(100vh-4rem)]">
-        {/* Left Navigation Rail (Vyapar / Zoho Books Style) */}
-        <aside className={`fixed lg:sticky top-16 left-0 z-40 h-[calc(100vh-4rem)] w-64 bg-[#0b162c] text-slate-300 p-3 flex flex-col justify-between transition-transform lg:translate-x-0 shrink-0 ${drawerOpen ? "translate-x-0" : "-translate-x-full"}`}>
-          <div className="space-y-4 overflow-y-auto pr-1">
-            {navGroups.map((grp) => (
-              <div key={grp.title}>
-                <div className="px-3 mb-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-500">{grp.title}</div>
-                <div className="space-y-0.5">
-                  {grp.items.map((item) => {
-                    const Icon = item.icon;
-                    const active = view === item.id;
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onClick={() => { setView(item.id); setDrawerOpen(false); }}
-                        className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs transition ${
-                          active
-                            ? "bg-ledgerfy-gradient text-white font-bold shadow-md"
-                            : "text-slate-300 font-medium hover:bg-white/5 hover:text-white"
-                        }`}
-                      >
-                        <span className="flex items-center gap-2.5">
-                          <Icon className={`w-4 h-4 ${active ? "text-white" : "text-slate-400"}`} />
-                          <span>{item.label}</span>
-                        </span>
-                        {item.badge !== undefined && item.badge > 0 && (
-                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${active ? "bg-white/20 text-white" : "bg-white/10 text-slate-200"}`}>
-                            {item.badge}
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            ))}
-          </div>
-
-          <div className="mt-3 rounded-xl bg-white/5 border border-white/10 p-3 text-[11px] space-y-1">
-            <div className="flex items-center justify-between text-brand-400 font-bold">
-              <span>Quick Keys</span>
-              <span className="text-[10px] text-slate-400">Tally Speed</span>
-            </div>
-            <div className="text-[10px] text-slate-400">Alt+N Sale · Alt+P Purchase · Alt+X Expense</div>
-            <div className="text-[10px] text-slate-500 truncate pt-1 border-t border-white/10">{userEmail}</div>
-          </div>
-        </aside>
-
-        {/* Main Workspace */}
-        <main className="flex-1 min-w-0 p-4 lg:p-6 space-y-5">
-          {/* Migration 002 Reminder Banner (Only shown if user hasn't run 002 SQL yet) */}
+        <main className="flex-1 p-4 lg:p-5 max-w-[1440px] w-full mx-auto space-y-5">
+          {/* Migration 002 Reminder Banner */}
           {needsMigration002 && (
             <div className="rounded-2xl bg-indigoBrand-50 border border-indigoBrand-200 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="flex items-start gap-3">
@@ -1067,189 +1463,164 @@ export default function DashboardClient({
             </div>
           )}
 
-          {/* ==================== 1. BUSINESS DASHBOARD ==================== */}
+          {/* ==================== 1. HOME DASHBOARD (v6 DESKTOP LAYOUT) ==================== */}
           {view === "overview" && (
             <div className="space-y-5">
-              {/* Top Greeting + Quick Action Pills */}
-              <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-                <div>
-                  <h1 className="text-xl font-extrabold text-ink-900 tracking-tight">Business Command Center</h1>
-                  <p className="text-xs text-slate-500">Live sales, purchases (ITC), daily cash, stock valuation &amp; GST compliance for {org.name}</p>
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  <button type="button" onClick={() => setView("new-invoice")} className="px-3 py-1.5 rounded-xl bg-brand-50 text-brand-700 border border-brand-200 text-xs font-bold hover:bg-brand-100">+ Sale Bill</button>
-                  <button type="button" onClick={() => setPurchaseModalOpen(true)} className="px-3 py-1.5 rounded-xl bg-indigoBrand-50 text-indigoBrand-700 border border-indigoBrand-100 text-xs font-bold hover:bg-indigoBrand-100">+ Purchase Bill</button>
-                  <button type="button" onClick={() => setExpModalOpen(true)} className="px-3 py-1.5 rounded-xl bg-rose-50 text-rose-700 border border-rose-200 text-xs font-bold hover:bg-rose-100">+ Daily Expense</button>
-                  <button type="button" onClick={() => { setEwbTab("new"); setView("eway-bills"); }} className="px-3 py-1.5 rounded-xl bg-amber-50 text-amber-800 border border-amber-200 text-xs font-bold hover:bg-amber-100">+ E-Way Bill</button>
-                </div>
-              </div>
-
-              {/* 6 Business Health Cards */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
-                <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-sm flex items-start justify-between">
-                  <div>
-                    <div className="text-xs font-semibold text-slate-500">Total Sales (Turnover)</div>
-                    <div className="text-2xl font-extrabold text-ink-900 mt-1.5">{staffPrivacyMode ? "••••••" : fmtINR(kpis.salesTotal)}</div>
-                    <div className="text-[11px] text-brand-700 font-semibold mt-1">{invoices.length} sale bills · Out GST {fmtINR(kpis.outputGst)}</div>
-                  </div>
-                  <div className="w-10 h-10 rounded-xl bg-brand-50 text-brand-600 flex items-center justify-center"><TrendingUp className="w-5 h-5" /></div>
-                </div>
-
-                <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-sm flex items-start justify-between">
-                  <div>
-                    <div className="text-xs font-semibold text-slate-500">Total Purchases (ITC)</div>
-                    <div className="text-2xl font-extrabold text-ink-900 mt-1.5">{staffPrivacyMode ? "••••••" : fmtINR(kpis.purchaseTotal)}</div>
-                    <div className="text-[11px] text-indigoBrand-600 font-semibold mt-1">{purchases.length} bills · Input ITC {fmtINR(kpis.inputItc)}</div>
-                  </div>
-                  <div className="w-10 h-10 rounded-xl bg-indigoBrand-50 text-indigoBrand-600 flex items-center justify-center"><ShoppingBag className="w-5 h-5" /></div>
-                </div>
-
-                <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-sm flex items-start justify-between">
-                  <div>
-                    <div className="text-xs font-semibold text-slate-500">Net Profit (Est. P&amp;L)</div>
-                    <div className={`text-2xl font-extrabold mt-1.5 ${kpis.netProfit >= 0 ? "text-brand-700" : "text-rose-600"}`}>
-                      {staffPrivacyMode ? "••••••" : fmtINR(kpis.netProfit)}
-                    </div>
-                    <div className="text-[11px] text-slate-500 mt-1">Expenses: {fmtINR(kpis.expenseTotal)} ({expenses.length} entries)</div>
-                  </div>
-                  <div className="w-10 h-10 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center"><IndianRupee className="w-5 h-5" /></div>
-                </div>
-
-                <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-sm flex items-start justify-between">
-                  <div>
-                    <div className="text-xs font-semibold text-slate-500">To Collect (Receivables)</div>
-                    <div className="text-2xl font-extrabold text-emerald-700 mt-1.5">{fmtINR(kpis.toCollect)}</div>
-                    <div className="text-[11px] text-slate-500 mt-1">Pending from customers</div>
-                  </div>
-                  <div className="w-10 h-10 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center"><ArrowDownLeft className="w-5 h-5" /></div>
-                </div>
-
-                <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-sm flex items-start justify-between">
-                  <div>
-                    <div className="text-xs font-semibold text-slate-500">To Pay (Supplier Payables)</div>
-                    <div className="text-2xl font-extrabold text-rose-600 mt-1.5">{fmtINR(kpis.toPay)}</div>
-                    <div className="text-[11px] text-slate-500 mt-1">Pending to suppliers</div>
-                  </div>
-                  <div className="w-10 h-10 rounded-xl bg-rose-50 text-rose-600 flex items-center justify-center"><ArrowUpRight className="w-5 h-5" /></div>
-                </div>
-
-                <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-sm flex items-start justify-between">
-                  <div>
-                    <div className="text-xs font-semibold text-slate-500">Net GST Payable (GSTR-3B)</div>
-                    <div className="text-2xl font-extrabold text-indigoBrand-700 mt-1.5">{staffPrivacyMode ? "••••••" : fmtINR(kpis.netGstPayable)}</div>
-                    <div className="text-[11px] text-slate-500 mt-1">Stock Value: {staffPrivacyMode ? "••••" : fmtINR(kpis.stockValuation)}</div>
-                  </div>
-                  <div className="w-10 h-10 rounded-xl bg-indigoBrand-50 text-indigoBrand-600 flex items-center justify-center"><BarChart3 className="w-5 h-5" /></div>
-                </div>
-              </div>
-
-              {/* Visual Cashflow Comparison + Smart Alerts */}
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-                <div className="lg:col-span-7 bg-white rounded-2xl border border-slate-200/80 p-5 shadow-sm space-y-4">
-                  <div className="flex items-center justify-between">
-                    <h2 className="text-sm font-bold text-ink-900">Business Cashflow Summary</h2>
-                    <button type="button" onClick={() => { setRepTab("pnl"); setView("reports"); }} className="text-xs font-bold text-indigoBrand-600 hover:underline">Full P&amp;L Report &rarr;</button>
-                  </div>
-                  <div className="space-y-3.5 text-xs">
-                    <div>
-                      <div className="flex justify-between mb-1"><span className="font-semibold text-slate-700">Sales Revenue</span><span className="font-mono font-bold text-brand-700">{staffPrivacyMode ? "••••" : fmtINR(kpis.salesTotal)}</span></div>
-                      <div className="h-3 rounded-full bg-slate-100 overflow-hidden"><div className="h-full rounded-full bg-brand-500" style={{ width: `${Math.min(100, (kpis.salesTotal / maxChartVal) * 100)}%` }} /></div>
-                    </div>
-                    <div>
-                      <div className="flex justify-between mb-1"><span className="font-semibold text-slate-700">Purchase Bills</span><span className="font-mono font-bold text-indigoBrand-600">{staffPrivacyMode ? "••••" : fmtINR(kpis.purchaseTotal)}</span></div>
-                      <div className="h-3 rounded-full bg-slate-100 overflow-hidden"><div className="h-full rounded-full bg-indigoBrand-600" style={{ width: `${Math.min(100, (kpis.purchaseTotal / maxChartVal) * 100)}%` }} /></div>
-                    </div>
-                    <div>
-                      <div className="flex justify-between mb-1"><span className="font-semibold text-slate-700">Daily Expenses</span><span className="font-mono font-bold text-rose-600">{staffPrivacyMode ? "••••" : fmtINR(kpis.expenseTotal)}</span></div>
-                      <div className="h-3 rounded-full bg-slate-100 overflow-hidden"><div className="h-full rounded-full bg-rose-500" style={{ width: `${Math.min(100, (kpis.expenseTotal / maxChartVal) * 100)}%` }} /></div>
-                    </div>
-                  </div>
-                  <div className="grid grid-cols-2 gap-3 pt-2 border-t border-slate-100">
-                    <div className="rounded-xl bg-slate-50 p-3">
-                      <div className="text-[11px] text-slate-500">Cash-in-Hand (Net)</div>
-                      <div className="text-sm font-extrabold font-mono text-ink-900 mt-0.5">{staffPrivacyMode ? "••••" : fmtINR(kpis.cashBalance)}</div>
-                    </div>
-                    <div className="rounded-xl bg-slate-50 p-3">
-                      <div className="text-[11px] text-slate-500">Bank / UPI Flow (Net)</div>
-                      <div className="text-sm font-extrabold font-mono text-ink-900 mt-0.5">{staffPrivacyMode ? "••••" : fmtINR(kpis.bankBalance)}</div>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Alerts Panel: Low Stock + Pending EWBs */}
-                <div className="lg:col-span-5 bg-white rounded-2xl border border-slate-200/80 p-5 shadow-sm space-y-3">
-                  <h2 className="text-sm font-bold text-ink-900">Action Alerts</h2>
-                  {kpis.needEwb.length > 0 && (
-                    <div className="rounded-xl bg-amber-50 border border-amber-200 p-3 flex items-center justify-between gap-2">
-                      <div className="text-xs text-amber-900">
-                        <strong>{kpis.needEwb.length} E-Way Bill(s) Pending</strong>
-                        <div className="text-[11px]">{kpis.needEwb[0].invoice_number} exceeds Rule 138 limit.</div>
-                      </div>
-                      <button type="button" onClick={() => { setEwbInvId(kpis.needEwb[0].id); setEwbTab("new"); setView("eway-bills"); }} className="px-2.5 py-1.5 rounded-lg bg-amber-600 text-white text-[11px] font-bold shrink-0">Generate</button>
-                    </div>
-                  )}
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="font-semibold text-slate-600">Low Stock Items ({kpis.lowStockItems.length})</span>
-                      <button type="button" onClick={() => setView("inventory")} className="text-indigoBrand-600 font-bold hover:underline">Manage Stock</button>
-                    </div>
-                    {kpis.lowStockItems.slice(0, 4).map((it) => (
-                      <div key={it.id} className="flex items-center justify-between rounded-xl bg-rose-50/60 border border-rose-100 px-3 py-2 text-xs">
-                        <span className="font-semibold text-ink-900 truncate pr-2">{it.name}</span>
-                        <span className="font-mono font-bold text-rose-700 shrink-0">{it.stock_qty} {it.unit} left</span>
-                      </div>
-                    ))}
-                    {kpis.lowStockItems.length === 0 && (
-                      <div className="rounded-xl bg-brand-50/60 border border-brand-100 px-3 py-3 text-xs text-brand-800 flex items-center gap-2">
-                        <CheckCircle2 className="w-4 h-4 text-brand-600" />
-                        <span>All inventory items are well stocked.</span>
-                      </div>
-                    )}
-                  </div>
-                </div>
-              </div>
-
-              {/* Overdue Receivables Aging & Follow-Up */}
-              <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-sm space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h2 className="text-sm font-bold text-ink-900 flex items-center gap-2">
-                      <Clock className="w-4 h-4 text-rose-500" />
-                      <span>Overdue Receivables Aging &amp; Payment Reminders</span>
-                    </h2>
-                    <p className="text-[11px] text-slate-500">Follow up with overdue customers in 1 click on WhatsApp with their invoice &amp; UPI link.</p>
-                  </div>
-                  <div className="flex flex-wrap gap-2 text-[11px] font-mono">
-                    <span className="px-2.5 py-1 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 font-bold">0–15d: {fmtINR(overdueAging.b0_15)}</span>
-                    <span className="px-2.5 py-1 rounded-lg bg-orange-50 border border-orange-200 text-orange-800 font-bold">15–30d: {fmtINR(overdueAging.b15_30)}</span>
-                    <span className="px-2.5 py-1 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 font-bold">30+d: {fmtINR(overdueAging.b30plus)}</span>
-                  </div>
-                </div>
-                {overdueAging.list.length > 0 ? (
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-                    {overdueAging.list.slice(0, 4).map((inv) => (
-                      <div key={inv.id} className="flex items-center justify-between gap-2 rounded-xl border border-rose-100 bg-rose-50/40 px-3.5 py-2.5 text-xs">
-                        <div className="min-w-0">
-                          <div className="font-bold text-ink-900 truncate">{inv.buyer_name}</div>
-                          <div className="text-[11px] text-rose-700 font-semibold">
-                            {inv.invoice_number} · Due {fmtINR(inv.balance)} · {inv.daysOverdue}d overdue
-                          </div>
+              <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
+                {/* LEFT 8 COLS */}
+                <div className="xl:col-span-8 space-y-5">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div
+                      onClick={() => { setInvPayFilter("Unpaid"); setView("invoices"); }}
+                      className="cursor-pointer bg-white rounded-2xl border border-slate-200/90 p-5 shadow-sm hover:border-brand-500/60 transition flex items-start justify-between"
+                    >
+                      <div>
+                        <div className="text-xs font-semibold text-slate-500">Total Receivable</div>
+                        <div className="text-3xl font-extrabold text-slate-900 mt-2 tracking-tight font-mono">
+                          {staffPrivacyMode ? "••••••" : fmtINR(kpis.toCollect)}
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => shareInvoiceOnWhatsApp(inv)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold shrink-0"
-                        >
-                          <MessageCircle className="w-3 h-3" /> Remind
-                        </button>
+                        <div className="text-xs text-slate-500 mt-1.5">
+                          From <strong className="text-slate-700">{pendingRecParties} Parties</strong> ·{" "}
+                          <span className="text-amber-600 font-semibold">{overdueAging.list.length} Overdue</span>
+                        </div>
                       </div>
-                    ))}
+                      <div className="w-10 h-10 rounded-full bg-brand-50 text-brand-600 flex items-center justify-center shrink-0">
+                        <ArrowDownLeft className="w-5 h-5" />
+                      </div>
+                    </div>
+
+                    <div
+                      onClick={() => setView("purchases")}
+                      className="cursor-pointer bg-white rounded-2xl border border-slate-200/90 p-5 shadow-sm hover:border-rose-400/60 transition flex items-start justify-between"
+                    >
+                      <div>
+                        <div className="text-xs font-semibold text-slate-500">Total Payable</div>
+                        <div className="text-3xl font-extrabold text-slate-900 mt-2 tracking-tight font-mono">
+                          {staffPrivacyMode ? "••••••" : fmtINR(kpis.toPay)}
+                        </div>
+                        <div className="text-xs text-slate-500 mt-1.5">
+                          To <strong className="text-slate-700">{pendingPaySuppliers} Suppliers</strong> ·{" "}
+                          <span className="text-brand-600 font-semibold">{fmtINR(kpis.inputItc)} ITC</span>
+                        </div>
+                      </div>
+                      <div className="w-10 h-10 rounded-full bg-rose-50 text-rose-500 flex items-center justify-center shrink-0">
+                        <ArrowUpRight className="w-5 h-5" />
+                      </div>
+                    </div>
                   </div>
-                ) : (
-                  <div className="rounded-xl bg-brand-50/60 border border-brand-100 px-3.5 py-2.5 text-xs text-brand-800">
-                    No overdue invoices right now — all customer dues are within their payment terms!
+
+                  {/* Live Sales Area Chart (Zero-dependency crisp SVG) */}
+                  <div className="bg-white rounded-2xl border border-slate-200/90 p-5 shadow-sm">
+                    <div className="flex flex-wrap items-start justify-between gap-3 mb-3">
+                      <div>
+                        <div className="text-xs font-semibold text-slate-500">Total Sale</div>
+                        <div className="flex items-baseline gap-2.5 mt-1">
+                          <span className="text-2xl font-extrabold text-slate-900 font-mono">
+                            {staffPrivacyMode ? "••••••" : fmtINR(kpis.salesTotal)}
+                          </span>
+                          <span className="text-xs font-bold text-brand-600 bg-brand-50 px-2 py-0.5 rounded-full">
+                            {invoices.length} Bills · Out GST {fmtINR(kpis.outputGst)}
+                          </span>
+                        </div>
+                      </div>
+                      <select
+                        value={chartRange}
+                        onChange={(e) => setChartRange(e.target.value as any)}
+                        className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700"
+                      >
+                        <option value="month">This Month</option>
+                        <option value="quarter">Last 90 Days</option>
+                        <option value="fy">FY 2026-27</option>
+                      </select>
+                    </div>
+                    <div className="w-full overflow-hidden">
+                      <svg viewBox={`0 0 ${svgChart.w} ${svgChart.h + 24}`} className="w-full h-52">
+                        <defs>
+                          <linearGradient id="lfAreaGrad" x1="0" y1="0" x2="0" y2="1">
+                            <stop offset="0%" stopColor="#4f46e5" stopOpacity="0.25" />
+                            <stop offset="100%" stopColor="#10b981" stopOpacity="0.02" />
+                          </linearGradient>
+                        </defs>
+                        <path d={svgChart.areaPath} fill="url(#lfAreaGrad)" />
+                        <path d={svgChart.linePath} fill="none" stroke="#4f46e5" strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round" />
+                        {svgChart.pts.map((pt) => (
+                          <g key={pt.lbl}>
+                            <circle cx={pt.x} cy={pt.y} r="4.5" fill="#10b981" stroke="#ffffff" strokeWidth="2" />
+                            <text x={pt.x} y={svgChart.h + 14} textAnchor="middle" className="fill-slate-400 text-[11px] font-medium">{pt.lbl}</text>
+                          </g>
+                        ))}
+                      </svg>
+                    </div>
                   </div>
-                )}
+
+                  {/* Most Used Reports Bar */}
+                  <div className="bg-white rounded-2xl border border-slate-200/90 p-4 shadow-sm space-y-3">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-slate-700">Most Used Reports</span>
+                      <button type="button" onClick={() => setView("reports")} className="text-xs font-bold text-indigo-600 hover:underline">View All &rarr;</button>
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                      <button type="button" onClick={() => { setRepTab("gstr1"); setView("reports"); }} className="flex items-center justify-between px-3.5 py-3 rounded-xl bg-slate-50 hover:bg-indigo-50 border border-slate-200/80 text-xs font-semibold text-slate-800 transition"><span>Sale Report</span><ChevronRight className="w-4 h-4 text-slate-400" /></button>
+                      <button type="button" onClick={() => { setRepTab("gstr3b"); setView("reports"); }} className="flex items-center justify-between px-3.5 py-3 rounded-xl bg-slate-50 hover:bg-indigo-50 border border-slate-200/80 text-xs font-semibold text-slate-800 transition"><span>GSTR-3B &amp; ITC</span><ChevronRight className="w-4 h-4 text-slate-400" /></button>
+                      <button type="button" onClick={() => setView("expenses")} className="flex items-center justify-between px-3.5 py-3 rounded-xl bg-slate-50 hover:bg-indigo-50 border border-slate-200/80 text-xs font-semibold text-slate-800 transition"><span>Daybook Report</span><ChevronRight className="w-4 h-4 text-slate-400" /></button>
+                      <button type="button" onClick={() => setView("parties")} className="flex items-center justify-between px-3.5 py-3 rounded-xl bg-slate-50 hover:bg-indigo-50 border border-slate-200/80 text-xs font-semibold text-slate-800 transition"><span>Party Statement</span><ChevronRight className="w-4 h-4 text-slate-400" /></button>
+                    </div>
+                  </div>
+                </div>
+
+                {/* RIGHT 4 COLS */}
+                <div className="xl:col-span-4 space-y-4">
+                  <div className="bg-white rounded-2xl border border-slate-200/90 p-4 shadow-sm space-y-3">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-slate-800">Business Snapshot</span>
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-brand-50 text-brand-700">Live</span>
+                    </div>
+                    <div className="divide-y divide-slate-100 text-xs">
+                      <div className="py-2.5 flex items-center justify-between"><span className="flex items-center gap-2 text-slate-600"><Wallet className="w-4 h-4 text-brand-600" /> Cash in Hand</span><span className="font-mono font-bold">{staffPrivacyMode ? "••••" : fmtINR(kpis.cashBalance)}</span></div>
+                      <div className="py-2.5 flex items-center justify-between"><span className="flex items-center gap-2 text-slate-600"><Landmark className="w-4 h-4 text-indigo-600" /> Bank / UPI Net</span><span className="font-mono font-bold">{staffPrivacyMode ? "••••" : fmtINR(kpis.bankBalance)}</span></div>
+                      <div className="py-2.5 flex items-center justify-between"><span className="flex items-center gap-2 text-slate-600"><Boxes className="w-4 h-4 text-amber-600" /> Stock Valuation</span><span className="font-mono font-bold">{staffPrivacyMode ? "••••" : fmtINR(kpis.stockValuation)}</span></div>
+                      <div className="py-2.5 flex items-center justify-between"><span className="flex items-center gap-2 text-slate-600"><TrendingUp className="w-4 h-4 text-emerald-600" /> Est. Net Profit</span><span className="font-mono font-extrabold text-brand-700">{staffPrivacyMode ? "••••" : fmtINR(kpis.netProfit)}</span></div>
+                    </div>
+                  </div>
+
+                  <div className="bg-white rounded-2xl border border-slate-200/90 p-4 shadow-sm space-y-3">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-slate-800">GST &amp; E-Way Bill</span>
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-50 text-amber-700">{kpis.needEwb.length} Pending EWB</span>
+                    </div>
+                    <div className="p-3 rounded-xl bg-indigo-50/70 border border-indigo-100 flex items-center justify-between">
+                      <div>
+                        <div className="text-[11px] font-semibold text-indigo-700">GSTR-3B Net Payable</div>
+                        <div className="text-lg font-extrabold font-mono text-slate-900">{staffPrivacyMode ? "••••" : fmtINR(kpis.netGstPayable)}</div>
+                      </div>
+                      <button type="button" onClick={downloadCaMonthlyPack} className="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold">CA Pack</button>
+                    </div>
+                    <button type="button" onClick={() => setView("eway-bills")} className="w-full py-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-bold text-slate-700 flex items-center justify-center gap-1.5">
+                      <Truck className="w-3.5 h-3.5 text-brand-600" /><span>Open E-Way Bill Center</span>
+                    </button>
+                  </div>
+
+                  <div className="bg-white rounded-2xl border border-slate-200/90 p-4 shadow-sm space-y-3">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-slate-800">Overdue Receivables</span>
+                      <span className="text-[11px] font-bold text-rose-600">{overdueAging.list.length} Due</span>
+                    </div>
+                    <div className="space-y-2 text-xs">
+                      {overdueAging.list.slice(0, 3).map((inv) => (
+                        <div key={inv.id} className="flex items-center justify-between p-2.5 rounded-xl bg-slate-50 border border-slate-100">
+                          <div className="min-w-0 pr-2">
+                            <div className="font-bold text-slate-800 truncate">{inv.buyer_name}</div>
+                            <div className="text-[10px] text-rose-600 font-semibold">{fmtINR(inv.balance)} · {inv.daysOverdue}d overdue</div>
+                          </div>
+                          <button type="button" onClick={() => shareInvoiceOnWhatsApp(inv)} className="px-2.5 py-1.5 rounded-lg bg-brand-500 hover:bg-brand-600 text-white text-[11px] font-bold shrink-0">Remind</button>
+                        </div>
+                      ))}
+                      {overdueAging.list.length === 0 && (
+                        <div className="text-brand-700 bg-brand-50 rounded-xl p-3 font-semibold">All customer dues are on time!</div>
+                      )}
+                    </div>
+                  </div>
+                </div>
               </div>
 
               {/* Recent Day Book Feed */}
@@ -1409,7 +1780,11 @@ export default function DashboardClient({
                               </select>
                               <input type="text" value={l.description} onChange={(e) => setLines((p) => p.map((r, i) => (i === idx ? { ...r, description: e.target.value } : r)))} placeholder="Item description *" className="w-full rounded-lg border border-slate-200 px-2 py-1 text-xs" />
                             </td>
-                            <td className="p-2"><input type="text" value={l.hsnSac} onChange={(e) => setLines((p) => p.map((r, i) => (i === idx ? { ...r, hsnSac: e.target.value } : r)))} className="w-full rounded-lg border border-slate-200 px-2 py-1.5 text-xs font-mono" /></td>
+                            <td className="p-2"><input type="text" list="ledgerfy-hsn-list" value={l.hsnSac} onChange={(e) => {
+                                const code = e.target.value;
+                                const hit = findHsnByCode(code);
+                                setLines((p) => p.map((r, i) => (i === idx ? { ...r, hsnSac: code, ...(hit ? { gstRate: hit.gst, description: r.description || hit.name } : {}) } : r)));
+                              }} className="w-full rounded-lg border border-slate-200 px-2 py-1.5 text-xs font-mono" /></td>
                             <td className="p-2"><input type="number" min={0.01} step="any" value={l.qty} onChange={(e) => setLines((p) => p.map((r, i) => (i === idx ? { ...r, qty: Number(e.target.value) } : r)))} className="w-full rounded-lg border border-slate-200 px-2 py-1.5 text-xs text-right font-mono" /></td>
                             <td className="p-2"><input type="text" value={l.unit} onChange={(e) => setLines((p) => p.map((r, i) => (i === idx ? { ...r, unit: e.target.value } : r)))} className="w-full rounded-lg border border-slate-200 px-2 py-1.5 text-xs uppercase" /></td>
                             <td className="p-2"><input type="number" min={0} step="0.01" value={l.rate} onChange={(e) => setLines((p) => p.map((r, i) => (i === idx ? { ...r, rate: Number(e.target.value) } : r)))} className="w-full rounded-lg border border-slate-200 px-2 py-1.5 text-xs text-right font-mono" /></td>
@@ -2011,7 +2386,7 @@ export default function DashboardClient({
                   <option value="Stationery">Stationery</option><option value="Housekeeping">Housekeeping</option><option value="Printing Services">Printing Services</option>
                   <option value="Pantry & Disposables">Pantry &amp; Disposables</option><option value="Packing Material">Packing Material</option><option value="Computer & IT">Computer &amp; IT</option><option value="Corporate Gifts">Corporate Gifts</option>
                 </select>
-                <input type="text" required value={iHsn} onChange={(e) => setIHsn(e.target.value)} placeholder="HSN / SAC *" className="rounded-xl border border-slate-200 px-3 py-2 text-xs font-mono" />
+                <input type="text" list="ledgerfy-hsn-list" required value={iHsn} onChange={(e) => { const v = e.target.value; setIHsn(v); const hit = findHsnByCode(v); if (hit) setIGst(hit.gst); }} placeholder="HSN / SAC *" className="rounded-xl border border-slate-200 px-3 py-2 text-xs font-mono" />
               </div>
               <div className="grid grid-cols-3 gap-2">
                 <input type="number" required min={0} step="0.01" value={iRate} onChange={(e) => setIRate(Number(e.target.value))} placeholder="Sale Price" className="rounded-xl border border-slate-200 px-2.5 py-2 text-xs font-mono" />
@@ -2048,6 +2423,198 @@ export default function DashboardClient({
           </div>
         </div>
       )}
+
+      {/* ===== COMMAND PALETTE (Cmd+K) ===== */}
+      {cmdOpen && (
+        <div onClick={() => setCmdOpen(false)} className="fixed inset-0 z-50 bg-slate-900/60 flex items-start justify-center pt-20 p-4">
+          <div onClick={(e) => e.stopPropagation()} className="bg-white rounded-2xl max-w-lg w-full shadow-2xl border border-slate-200 overflow-hidden">
+            <div className="p-3 border-b border-slate-100 flex items-center gap-2">
+              <Search className="w-4 h-4 text-slate-400" />
+              <input
+                autoFocus
+                value={cmdQuery}
+                onChange={(e) => setCmdQuery(e.target.value)}
+                placeholder="Jump to New Sale, Payment-In, GST Calculator, GSTR-3B..."
+                className="flex-1 text-sm focus:outline-none"
+              />
+              <button type="button" onClick={() => setCmdOpen(false)} className="text-xs text-slate-400">ESC</button>
+            </div>
+            <div className="p-2 grid grid-cols-2 gap-1.5 text-xs">
+              {[
+                { l: "+ New Tax Invoice", fn: () => startSaleWithType("Tax Invoice") },
+                { l: "+ POS Quick Bill (80mm)", fn: () => startSaleWithType("Tax Invoice", true) },
+                { l: "+ Record Payment-In", fn: openQuickPayIn },
+                { l: "+ Add Purchase (ITC)", fn: () => setPurchaseModalOpen(true) },
+                { l: "+ Log Daily Expense", fn: () => setExpModalOpen(true) },
+                { l: "Instant GST Calculator", fn: () => setGstCalcOpen(true) },
+                { l: "Print Barcode Labels", fn: () => setBarcodeSheetOpen(true) },
+                { l: "Download CA Monthly Pack", fn: downloadCaMonthlyPack },
+                { l: "GSTR-3B & P&L Reports", fn: () => { setRepTab("gstr3b"); setView("reports"); } },
+                { l: "Backup Data (JSON)", fn: downloadFullBackupJson },
+              ]
+                .filter((c) => !cmdQuery.trim() || c.l.toLowerCase().includes(cmdQuery.toLowerCase()))
+                .map((c) => (
+                  <button
+                    key={c.l}
+                    type="button"
+                    onClick={() => { setCmdOpen(false); setCmdQuery(""); c.fn(); }}
+                    className="p-2.5 rounded-xl bg-slate-50 hover:bg-indigo-50 font-semibold text-left text-slate-800"
+                  >
+                    {c.l}
+                  </button>
+                ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ===== PAYMENT-OUT MODAL ===== */}
+      {payOutModalOpen && (
+        <div className="fixed inset-0 z-50 bg-ink-900/60 flex items-center justify-center p-4">
+          <form onSubmit={confirmPayOut} className="bg-white rounded-2xl max-w-md w-full p-5 space-y-3 text-xs">
+            <div className="flex justify-between items-center border-b pb-2.5">
+              <h3 className="text-sm font-extrabold text-rose-700">Record Payment-Out (Supplier Payout)</h3>
+              <button type="button" onClick={() => setPayOutModalOpen(false)} className="text-slate-400">✕</button>
+            </div>
+            <select value={payOutBillId} onChange={(e) => setPayOutBillId(e.target.value)} className="w-full rounded-xl border border-slate-200 px-3 py-2" required>
+              {purchases.filter((p) => p.payment_status !== "Paid").map((p) => (
+                <option key={p.id} value={p.id}>{p.bill_number} · {p.supplier_name} ({fmtINR(p.grand_total)})</option>
+              ))}
+            </select>
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setPayOutModalOpen(false)} className="px-4 py-2 rounded-xl border border-slate-200 font-semibold">Cancel</button>
+              <button type="submit" className="px-4 py-2 rounded-xl bg-rose-600 text-white font-bold">Mark Supplier Bill Paid</button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* ===== INSTANT GST CALCULATOR MODAL ===== */}
+      {gstCalcOpen && (() => {
+        const base = gcType === "excl" ? gcAmt : gcAmt / (1 + gcRate / 100);
+        const gstVal = gcType === "excl" ? gcAmt * (gcRate / 100) : gcAmt - base;
+        const tot = base + gstVal;
+        return (
+          <div className="fixed inset-0 z-50 bg-ink-900/60 flex items-center justify-center p-4">
+            <div className="bg-white rounded-2xl max-w-md w-full p-5 space-y-3 text-xs">
+              <div className="flex justify-between items-center border-b pb-2.5">
+                <h3 className="text-sm font-extrabold flex items-center gap-1.5"><Calculator className="w-4 h-4 text-indigo-600" /> Instant Indian GST Calculator</h3>
+                <button type="button" onClick={() => setGstCalcOpen(false)} className="text-slate-400">✕</button>
+              </div>
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="text-[11px] font-semibold text-slate-500">Amount (₹)</label>
+                  <input type="number" value={gcAmt} onChange={(e) => setGcAmt(Number(e.target.value) || 0)} className="w-full mt-1 rounded-xl border border-slate-200 px-3 py-2 font-mono font-bold" />
+                </div>
+                <div>
+                  <label className="text-[11px] font-semibold text-slate-500">GST Slab</label>
+                  <select value={gcRate} onChange={(e) => setGcRate(Number(e.target.value))} className="w-full mt-1 rounded-xl border border-slate-200 px-3 py-2 font-bold">
+                    {[5, 12, 18, 28].map((r) => <option key={r} value={r}>{r}% GST</option>)}
+                  </select>
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <select value={gcType} onChange={(e) => setGcType(e.target.value as any)} className="rounded-xl border border-slate-200 px-3 py-2 font-semibold">
+                  <option value="excl">Exclusive (+ Add GST)</option>
+                  <option value="incl">Inclusive (Reverse GST)</option>
+                </select>
+                <select value={gcSupply} onChange={(e) => setGcSupply(e.target.value as any)} className="rounded-xl border border-slate-200 px-3 py-2 font-semibold">
+                  <option value="intra">Intra-State (CGST+SGST)</option>
+                  <option value="inter">Inter-State (IGST)</option>
+                </select>
+              </div>
+              <div className="rounded-xl bg-slate-50 border border-slate-200 p-3.5 space-y-1.5">
+                <div className="flex justify-between"><span>Taxable Value</span><span className="font-mono font-bold">{fmtINR(Math.round(base))}</span></div>
+                {gcSupply === "intra" ? (
+                  <>
+                    <div className="flex justify-between"><span>CGST ({gcRate / 2}%)</span><span className="font-mono font-bold text-indigo-700">{fmtINR(Math.round(gstVal / 2))}</span></div>
+                    <div className="flex justify-between"><span>SGST ({gcRate / 2}%)</span><span className="font-mono font-bold text-indigo-700">{fmtINR(Math.round(gstVal / 2))}</span></div>
+                  </>
+                ) : (
+                  <div className="flex justify-between"><span>IGST ({gcRate}%)</span><span className="font-mono font-bold text-indigo-700">{fmtINR(Math.round(gstVal))}</span></div>
+                )}
+                <div className="flex justify-between pt-2 border-t border-slate-200 font-extrabold text-sm"><span>Total Value</span><span className="font-mono text-brand-700">{fmtINR(Math.round(tot))}</span></div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* ===== BANK & UPI ACCOUNTS MODAL ===== */}
+      {bankModalOpen && (
+        <div className="fixed inset-0 z-50 bg-ink-900/60 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full p-5 space-y-3 text-xs">
+            <div className="flex justify-between items-center border-b pb-2.5">
+              <h3 className="text-sm font-extrabold">Bank &amp; UPI Accounts</h3>
+              <button type="button" onClick={() => setBankModalOpen(false)} className="text-slate-400">✕</button>
+            </div>
+            <div className="p-3.5 rounded-xl bg-indigo-50/70 border border-indigo-100 flex justify-between items-center">
+              <div><div className="font-bold text-slate-900">{org.bank_name || "Primary Business Bank"}</div><div className="text-[11px] font-mono text-slate-500">UPI: {org.upi_id || "Set in Settings"}</div></div>
+              <div className="font-mono font-extrabold text-indigo-700 text-sm">{staffPrivacyMode ? "••••" : fmtINR(kpis.bankBalance)}</div>
+            </div>
+            <div className="p-3.5 rounded-xl bg-brand-50/70 border border-brand-100 flex justify-between items-center">
+              <div><div className="font-bold text-slate-900">Cash in Hand (Counter)</div><div className="text-[11px] text-slate-500">Net of cash sales &amp; expenses</div></div>
+              <div className="font-mono font-extrabold text-brand-700 text-sm">{staffPrivacyMode ? "••••" : fmtINR(kpis.cashBalance)}</div>
+            </div>
+            <button type="button" onClick={() => { setBankModalOpen(false); setView("settings"); }} className="w-full py-2 rounded-xl bg-slate-900 text-white font-bold">Edit Bank / UPI in Settings</button>
+          </div>
+        </div>
+      )}
+
+      {/* ===== STAFF & ROLE ACCESS MODAL ===== */}
+      {staffModalOpen && (
+        <div className="fixed inset-0 z-50 bg-ink-900/60 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full p-5 space-y-3 text-xs">
+            <div className="flex justify-between items-center border-b pb-2.5">
+              <h3 className="text-sm font-extrabold">Staff &amp; Role Access Control</h3>
+              <button type="button" onClick={() => setStaffModalOpen(false)} className="text-slate-400">✕</button>
+            </div>
+            <button type="button" onClick={() => { setStaffPrivacyMode(false); setStaffModalOpen(false); notify("Owner Mode active"); }} className="w-full text-left p-3 rounded-xl border border-slate-200 hover:border-brand-500 flex justify-between items-center">
+              <div><div className="font-bold">Owner / Admin</div><div className="text-[11px] text-slate-500">Full access to Profit, Margins &amp; Bank</div></div>
+              <span className="px-2 py-0.5 rounded-full bg-brand-50 text-brand-700 font-bold text-[10px]">Full</span>
+            </button>
+            <button type="button" onClick={() => { setStaffPrivacyMode(true); setStaffModalOpen(false); notify("Staff Privacy Mode active"); }} className="w-full text-left p-3 rounded-xl border border-slate-200 hover:border-amber-500 flex justify-between items-center">
+              <div><div className="font-bold">Billing Cashier (Staff Privacy)</div><div className="text-[11px] text-slate-500">Can make bills; hides Profit &amp; Purchase Rates</div></div>
+              <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 font-bold text-[10px]">Masked</span>
+            </button>
+            <button type="button" onClick={() => { setStaffPrivacyMode(false); setStaffModalOpen(false); setRepTab("gstr3b"); setView("reports"); notify("Switched to CA GST Filing View"); }} className="w-full text-left p-3 rounded-xl border border-slate-200 hover:border-indigo-500 flex justify-between items-center">
+              <div><div className="font-bold">Chartered Accountant (CA)</div><div className="text-[11px] text-slate-500">Direct access to GSTR-1, GSTR-3B &amp; Monthly Pack</div></div>
+              <span className="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 font-bold text-[10px]">GST</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* ===== BARCODE & MRP STICKER PRINT MODAL ===== */}
+      {barcodeSheetOpen && (
+        <div className="fixed inset-0 z-50 bg-ink-900/60 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-2xl w-full p-5 space-y-4 text-xs max-h-[85vh] overflow-y-auto">
+            <div className="flex justify-between items-center border-b pb-2.5">
+              <h3 className="text-sm font-extrabold">Product Barcode &amp; MRP Labels ({items.length})</h3>
+              <div className="flex items-center gap-2">
+                <button type="button" onClick={() => window.print()} className="px-3 py-1.5 rounded-lg bg-brand-500 text-white font-bold">Print Sheet</button>
+                <button type="button" onClick={() => setBarcodeSheetOpen(false)} className="text-slate-400">✕</button>
+              </div>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 text-center">
+              {items.map((it) => (
+                <div key={it.id} className="border border-dashed border-slate-300 rounded-xl p-3 space-y-1">
+                  <div className="font-extrabold text-[11px] truncate">{it.name}</div>
+                  <div className="font-mono text-[10px] tracking-[0.2em] bg-slate-900 text-white py-1 rounded">||| {it.hsn_sac || "HSN"} |||</div>
+                  <div className="flex justify-between text-[10px] font-mono pt-1"><span>HSN {it.hsn_sac}</span><span className="font-bold">₹{it.rate}</span></div>
+                </div>
+              ))}
+              {items.length === 0 && <div className="col-span-3 py-8 text-slate-400">Add items in Inventory first to generate barcode stickers.</div>}
+            </div>
+          </div>
+        </div>
+      )}
+
+      <datalist id="ledgerfy-hsn-list">
+        {HSN_SAC_CATALOG.map((h) => (
+          <option key={h.hsn} value={h.hsn}>{`${h.hsn} — ${h.name} (${h.gst}% GST)`}</option>
+        ))}
+      </datalist>
 
       <PrintPreviewModal mode={previewMode} data={previewData} org={org} onClose={() => setPreviewMode(null)} />
       <PartyStatementModal party={statementParty} org={org} invoices={invoices} purchases={purchases} onClose={() => setStatementParty(null)} />

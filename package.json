@@ -2,7 +2,7 @@
   "name": "ledgerfy-gst-saas",
   "version": "1.0.0",
   "private": true,
-  "description": "Ledgerfy (ledgerfy.in) — Next.js + Supabase Backend Starter for Indian GST Billing, Live GSTIN Lookup & NIC E-Way Bill APIs",
+  "description": "Ledgerfy (ledgerfy.in) \u2014 Next.js + Supabase Backend Starter for Indian GST Billing, Live GSTIN Lookup & NIC E-Way Bill APIs",
   "scripts": {
     "dev": "next dev",
     "build": "next build",
@@ -15,7 +15,8 @@
     "next": "^15.1.6",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
-    "zod": "^3.24.1"
+    "zod": "^3.24.1",
+    "lucide-react": "^0.468.0"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
